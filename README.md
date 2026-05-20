@@ -34,7 +34,18 @@ Gas metrics are only exposed if a smart gas meter is found on the account.
 |---|---|---|
 | `octopus_account_balance_pence` | GraphQL | Account balance in pence (positive = credit, negative = debit) |
 
-Metrics are updated every 60 seconds.
+### Exporter health
+
+| Metric | Description |
+|---|---|
+| `octopus_up` | 1 if the last poll cycle completed without errors, 0 otherwise |
+| `octopus_last_poll_timestamp` | Unix timestamp of the last completed poll cycle |
+| `octopus_poll_errors_total` | Total number of collector errors across all poll cycles |
+| `octopus_token_refreshes_total` | Total number of successful JWT token refreshes |
+| `octopus_rate_limit_retries_total` | Total number of 429 rate-limit retries |
+| `octopus_build_info{version,commit}` | Build metadata (always 1) |
+
+Metrics are refreshed every `POLL_INTERVAL` (default 60 seconds).
 
 ## Configuration
 
@@ -48,6 +59,7 @@ Metrics are updated every 60 seconds.
 | `OCTOPUS_GAS_SERIAL` | No | Filter gas meter by serial number |
 | `OCTOPUS_GAS_DEVICE_ID` | No | Use a specific gas smart device ID directly |
 | `PORT` | No | Port to expose metrics on (default: `9359`) |
+| `POLL_INTERVAL` | No | How often to poll Octopus APIs (Go duration, default: `60s`) |
 
 If no filter variables are set, the exporter auto-discovers the first smart meter of each type found on the account. Use `OCTOPUS_MPAN` / `OCTOPUS_MPRN` to pin to a specific meter on accounts with multiple meters.
 
@@ -79,7 +91,7 @@ services:
 
 ## Running from source
 
-Requires Go 1.22+.
+Requires Go 1.24+.
 
 ```sh
 git clone https://github.com/rwejlgaard/octopus_exporter

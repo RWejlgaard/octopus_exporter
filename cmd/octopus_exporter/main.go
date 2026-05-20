@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -14,8 +17,10 @@ import (
 )
 
 var (
-	apiKey string
-	port   string
+	apiKey  string
+	port    string
+	version = "dev"
+	commit  = "none"
 )
 
 func mustEnv(key string) string {
@@ -41,9 +46,24 @@ func counter(name, help string) prometheus.Counter {
 	return prometheus.NewCounter(prometheus.CounterOpts{Name: name, Help: help})
 }
 
+func parseInterval(key string, def time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		log.Printf("invalid %s=%q, falling back to %s: %v", key, v, def, err)
+		return def
+	}
+	return d
+}
+
 func main() {
 	apiKey = mustEnv("OCTOPUS_API_KEY")
 	port = envOrDefault("PORT", "9359")
+	pollInterval := parseInterval("POLL_INTERVAL", 60*time.Second)
+	log.Printf("octopus_exporter %s (%s), poll interval %s", version, commit, pollInterval)
 
 	token, err := getKrakenToken(apiKey)
 	if err != nil {
@@ -91,16 +111,24 @@ func main() {
 
 	// Exporter health
 	exporterUp := gauge("octopus_up", "1 if the last poll cycle completed without errors, 0 otherwise")
+	lastPollTimestamp := gauge("octopus_last_poll_timestamp", "Unix timestamp of the last completed poll cycle")
 	pollErrors := counter("octopus_poll_errors_total", "Total number of collector errors per poll cycle")
 	tokenRefreshCount := counter("octopus_token_refreshes_total", "Total number of successful JWT token refreshes")
 	rateLimitRetries = counter("octopus_rate_limit_retries_total", "Total number of 429 rate-limit retries across all requests")
+
+	buildInfo := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "octopus_build_info",
+		Help: "Build metadata exposed as a constant gauge (always 1).",
+	}, []string{"version", "commit"})
+	buildInfo.WithLabelValues(version, commit).Set(1)
 
 	toRegister := []prometheus.Collector{
 		elecDemand, elecLastRead,
 		elecConsumption, elecConsumptionInterval,
 		elecUnitRate, elecStandingCharge,
 		accountBalance,
-		exporterUp, pollErrors, tokenRefreshCount, rateLimitRetries,
+		exporterUp, lastPollTimestamp, pollErrors, tokenRefreshCount, rateLimitRetries,
+		buildInfo,
 	}
 
 	var (
@@ -123,10 +151,23 @@ func main() {
 
 	prometheus.MustRegister(toRegister...)
 
-	http.Handle("/metrics", promhttp.Handler())
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.Handler())
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 	go func() {
 		log.Printf("serving metrics on :%s/metrics", port)
-		if err := http.ListenAndServe(":"+port, nil); err != nil {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatal(err)
 		}
 	}()
@@ -163,7 +204,10 @@ func main() {
 		return fn(newT)
 	}
 
-	for {
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	poll := func() {
 		var (
 			wg        sync.WaitGroup
 			failedAny atomic.Bool
@@ -296,7 +340,22 @@ func main() {
 		} else {
 			exporterUp.Set(1)
 		}
+		lastPollTimestamp.Set(float64(time.Now().Unix()))
+	}
 
-		time.Sleep(60 * time.Second)
+	poll()
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("shutdown signal received, draining HTTP server")
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := srv.Shutdown(shutdownCtx); err != nil {
+				log.Printf("HTTP shutdown error: %v", err)
+			}
+			return
+		case <-ticker.C:
+			poll()
+		}
 	}
 }
