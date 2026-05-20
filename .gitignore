@@ -1,2 +1,5 @@
 .env
 coverage.out
+/octopus_exporter
+*.test
+*.out
