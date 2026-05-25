@@ -23,6 +23,33 @@ func TestActiveAgreementTariff_ActiveFound(t *testing.T) {
 	}
 }
 
+func TestActiveAgreementTariff_FixedTermFutureValidTo(t *testing.T) {
+	// Fixed-term tariffs carry a future validTo (contract end), not null.
+	mp := map[string]any{
+		"agreements": []any{
+			map[string]any{"validFrom": "2020-01-01T00:00:00Z", "validTo": "2099-01-01T00:00:00Z", "tariff": map[string]any{"unitRate": 23.37}},
+		},
+	}
+	tariff := activeAgreementTariff(mp)
+	if tariff == nil {
+		t.Fatal("expected tariff for in-effect fixed-term agreement, got nil")
+	}
+	if tariff["unitRate"].(float64) != 23.37 {
+		t.Errorf("got unitRate %v, want 23.37", tariff["unitRate"])
+	}
+}
+
+func TestActiveAgreementTariff_NotYetStarted(t *testing.T) {
+	mp := map[string]any{
+		"agreements": []any{
+			map[string]any{"validFrom": "2099-01-01T00:00:00Z", "validTo": nil, "tariff": map[string]any{"unitRate": 99.0}},
+		},
+	}
+	if tariff := activeAgreementTariff(mp); tariff != nil {
+		t.Errorf("expected nil for not-yet-started agreement, got %v", tariff)
+	}
+}
+
 func TestActiveAgreementTariff_NoneActive(t *testing.T) {
 	mp := map[string]any{
 		"agreements": []any{
@@ -92,6 +119,40 @@ func TestGetRates_AgileTariff(t *testing.T) {
 	}
 	if rates.ElectricityProductCode != "AGILE-24-10-01" {
 		t.Errorf("product code: got %q, want %q", rates.ElectricityProductCode, "AGILE-24-10-01")
+	}
+}
+
+func TestGetRates_SplitsImportAndExport(t *testing.T) {
+	// Export meter point listed first (as the live API returns it) must not
+	// clobber the import unit rate.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":{"viewer":{"accounts":[{"properties":[{
+			"electricityMeterPoints":[
+				{"direction":"EXPORT","agreements":[{"validTo":null,"tariff":{
+					"unitRate":12.0,"standingCharge":0.0,"productCode":"OUTGOING-VAR-24-10-26","tariffCode":"E-1R-OUTGOING-VAR-24-10-26-J"
+				}}]},
+				{"direction":"IMPORT","agreements":[{"validFrom":"2020-01-01T00:00:00Z","validTo":"2099-01-01T00:00:00Z","tariff":{
+					"unitRate":23.37,"standingCharge":46.63,"productCode":"OE-FIX-12M","tariffCode":"E-1R-OE-FIX-12M-J"
+				}}]}
+			],
+			"gasMeterPoints":[]
+		}]}]}}}`)
+	}))
+	defer srv.Close()
+	octopusGraphQL = srv.URL + "/"
+
+	rates, err := getRates("token")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if rates.ElectricityUnitRate != 23.37 {
+		t.Errorf("import unit rate: got %v, want 23.37", rates.ElectricityUnitRate)
+	}
+	if !rates.SolarHasExport {
+		t.Error("expected SolarHasExport=true")
+	}
+	if rates.SolarExportRate != 12.0 {
+		t.Errorf("export rate: got %v, want 12.0", rates.SolarExportRate)
 	}
 }
 

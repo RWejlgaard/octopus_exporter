@@ -173,6 +173,56 @@ func TestGetMeters_MeterWithoutSmartDevice(t *testing.T) {
 	}
 }
 
+func TestGetMeters_ExportClassifiedAsSolar(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":{"viewer":{"accounts":[{"properties":[{
+			"electricityMeterPoints":[
+				{"mpan":"1900000000001","direction":"EXPORT","meters":[{"serialNumber":"A001","smartDevices":[{"deviceId":"dev1"}]}]},
+				{"mpan":"1900000000002","direction":"IMPORT","meters":[{"serialNumber":"A001","smartDevices":[{"deviceId":"dev1"}]}]}
+			],
+			"gasMeterPoints":[]
+		}]}]}}}`)
+	}))
+	defer srv.Close()
+	octopusGraphQL = srv.URL + "/"
+
+	candidates, err := getMeters("token")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	byKind := map[meterKind]meterCandidate{}
+	for _, c := range candidates {
+		byKind[c.kind] = c
+	}
+	if byKind[electricity].mpan != "1900000000002" {
+		t.Errorf("electricity mpan: got %q, want 1900000000002", byKind[electricity].mpan)
+	}
+	if byKind[solar].mpan != "1900000000001" {
+		t.Errorf("solar mpan: got %q, want 1900000000001", byKind[solar].mpan)
+	}
+}
+
+func TestResolveMeter_Solar(t *testing.T) {
+	t.Setenv("OCTOPUS_SOLAR_DEVICE_ID", "")
+	t.Setenv("OCTOPUS_SOLAR_MPAN", "")
+	t.Setenv("OCTOPUS_SOLAR_SERIAL", "")
+
+	candidates := []meterCandidate{
+		{kind: electricity, mpan: "1900000000002", serial: "A001", deviceID: "dev1"},
+		{kind: solar, mpan: "1900000000001", serial: "A001", deviceID: "dev1"},
+	}
+	m, err := resolveMeter(candidates, solar)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if m == nil {
+		t.Fatal("expected solar meter, got nil")
+	}
+	if m.mpan != "1900000000001" {
+		t.Errorf("got mpan %q, want 1900000000001", m.mpan)
+	}
+}
+
 func TestGetMeters_BothElectricityAndGas(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"data":{"viewer":{"accounts":[{"properties":[{

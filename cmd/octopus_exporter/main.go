@@ -92,6 +92,14 @@ func main() {
 		log.Println("no gas smart meter found — gas metrics disabled")
 	}
 
+	solarMeter, err := resolveMeter(candidates, solar)
+	if err != nil {
+		log.Fatalf("failed to resolve solar export meter: %v", err)
+	}
+	if solarMeter == nil {
+		log.Println("no solar export meter found — solar metrics disabled")
+	}
+
 	// --- Metrics ---
 
 	// Electricity telemetry (live, from GraphQL)
@@ -147,6 +155,22 @@ func main() {
 		gasUnitRate = gauge("octopus_gas_unit_rate_pence", "Current gas unit rate in pence per kWh")
 		gasStandCharge = gauge("octopus_gas_standing_charge_pence", "Current gas standing charge in pence per day")
 		toRegister = append(toRegister, gasDemand, gasLastRead, gasConsumption, gasConsumptionInterval, gasUnitRate, gasStandCharge)
+	}
+
+	var (
+		solarExportWatts    prometheus.Gauge
+		solarLastRead       prometheus.Gauge
+		solarExport         prometheus.Gauge
+		solarExportInterval prometheus.Gauge
+		solarExportRate     prometheus.Gauge
+	)
+	if solarMeter != nil {
+		solarExportWatts = gauge("octopus_solar_export_watts", "Live electricity export (solar) to the grid in watts")
+		solarLastRead = gauge("octopus_solar_last_read_timestamp", "Unix timestamp of last solar export reading")
+		solarExport = gauge("octopus_solar_export_kwh", "Half-hourly electricity exported to the grid in kWh")
+		solarExportInterval = gauge("octopus_solar_export_interval_timestamp", "Unix timestamp of the start of the latest solar export interval")
+		solarExportRate = gauge("octopus_solar_export_rate_pence", "Current export (outgoing) unit rate in pence per kWh")
+		toRegister = append(toRegister, solarExportWatts, solarLastRead, solarExport, solarExportInterval, solarExportRate)
 	}
 
 	prometheus.MustRegister(toRegister...)
@@ -229,6 +253,11 @@ func main() {
 			}()
 		}
 
+		// Solar export shares the physical meter/device with the import meter on
+		// most installs, so we can read live export watts from the same telemetry
+		// call rather than spending a second request.
+		solarSharesDevice := solarMeter != nil && solarMeter.deviceID != "" && solarMeter.deviceID == elecMeter.deviceID
+
 		// Electricity telemetry (live demand)
 		if elecMeter.deviceID != "" {
 			collect("electricity telemetry", func() error {
@@ -240,6 +269,29 @@ func main() {
 					elecDemand.Set(float64(reading.Demand))
 					if ts, err := time.Parse(time.RFC3339, reading.ReadAt); err == nil {
 						elecLastRead.Set(float64(ts.Unix()))
+					}
+					if solarSharesDevice {
+						solarExportWatts.Set(float64(reading.Export))
+						if ts, err := time.Parse(time.RFC3339, reading.ReadAt); err == nil {
+							solarLastRead.Set(float64(ts.Unix()))
+						}
+					}
+					return nil
+				})
+			})
+		}
+
+		// Solar telemetry on a distinct export device (rare).
+		if solarMeter != nil && solarMeter.deviceID != "" && !solarSharesDevice {
+			collect("solar telemetry", func() error {
+				return withToken(func(t string) error {
+					reading, err := getLiveConsumption(t, solarMeter.deviceID)
+					if err != nil {
+						return err
+					}
+					solarExportWatts.Set(float64(reading.Export))
+					if ts, err := time.Parse(time.RFC3339, reading.ReadAt); err == nil {
+						solarLastRead.Set(float64(ts.Unix()))
 					}
 					return nil
 				})
@@ -289,6 +341,19 @@ func main() {
 			})
 		}
 
+		// Solar half-hourly export (REST; uses the electricity meter-point path with the export MPAN)
+		if solarMeter != nil && solarMeter.mpan != "" && solarMeter.serial != "" {
+			collect("solar export", func() error {
+				c, err := getLatestConsumption(electricity, solarMeter.mpan, solarMeter.serial, apiKey)
+				if err != nil {
+					return err
+				}
+				solarExport.Set(c.KWh)
+				solarExportInterval.Set(float64(c.IntervalStart.Unix()))
+				return nil
+			})
+		}
+
 		// Tariff rates (result needed for optional agile lookup after wg.Wait)
 		var collectedRates *tariffRates
 		collect("rates", func() error {
@@ -332,6 +397,9 @@ func main() {
 			if gasMeter != nil {
 				gasUnitRate.Set(collectedRates.GasUnitRate)
 				gasStandCharge.Set(collectedRates.GasStandingCharge)
+			}
+			if solarMeter != nil && collectedRates.SolarHasExport {
+				solarExportRate.Set(collectedRates.SolarExportRate)
 			}
 		}
 

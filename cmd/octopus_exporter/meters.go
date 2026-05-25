@@ -11,6 +11,9 @@ type meterKind string
 const (
 	electricity meterKind = "electricity"
 	gas         meterKind = "gas"
+	// solar is an electricity export meter point (direction EXPORT) — a separate
+	// MPAN that usually shares the physical meter/device with the import meter.
+	solar meterKind = "solar"
 )
 
 type meterCandidate struct {
@@ -33,6 +36,7 @@ func getMeters(token string) ([]meterCandidate, error) {
 		Query: `{ viewer { accounts { ... on AccountType { properties {
 			electricityMeterPoints {
 				mpan
+				direction
 				meters {
 					serialNumber
 					smartDevices { deviceId }
@@ -70,6 +74,12 @@ func getMeters(token string) ([]meterCandidate, error) {
 					continue
 				}
 				mpan, _ := mpPoint["mpan"].(string)
+				// EXPORT meter points are solar generation export; everything else
+				// (IMPORT or unknown/legacy with no direction) is grid import.
+				kind := electricity
+				if dir, _ := mpPoint["direction"].(string); dir == "EXPORT" {
+					kind = solar
+				}
 				for _, m := range toSlice(mpPoint["meters"]) {
 					meterMap, ok := m.(map[string]any)
 					if !ok {
@@ -84,12 +94,12 @@ func getMeters(token string) ([]meterCandidate, error) {
 						}
 						deviceID, _ := dMap["deviceId"].(string)
 						if deviceID != "" {
-							candidates = append(candidates, meterCandidate{kind: electricity, mpan: mpan, serial: serial, deviceID: deviceID})
+							candidates = append(candidates, meterCandidate{kind: kind, mpan: mpan, serial: serial, deviceID: deviceID})
 						}
 					}
 					// Include meters without smart devices so we can still use the REST consumption endpoint.
 					if len(devices) == 0 && serial != "" {
-						candidates = append(candidates, meterCandidate{kind: electricity, mpan: mpan, serial: serial})
+						candidates = append(candidates, meterCandidate{kind: kind, mpan: mpan, serial: serial})
 					}
 				}
 			}
@@ -141,6 +151,10 @@ func resolveMeter(candidates []meterCandidate, kind meterKind) (*resolvedMeter, 
 		wantDeviceID = os.Getenv("OCTOPUS_GAS_DEVICE_ID")
 		wantID = os.Getenv("OCTOPUS_GAS_MPRN")
 		wantSerial = os.Getenv("OCTOPUS_GAS_SERIAL")
+	case solar:
+		wantDeviceID = os.Getenv("OCTOPUS_SOLAR_DEVICE_ID")
+		wantID = os.Getenv("OCTOPUS_SOLAR_MPAN")
+		wantSerial = os.Getenv("OCTOPUS_SOLAR_SERIAL")
 	}
 
 	for _, c := range candidates {
@@ -151,7 +165,7 @@ func resolveMeter(candidates []meterCandidate, kind meterKind) (*resolvedMeter, 
 			continue
 		}
 		if wantID != "" {
-			if kind == electricity && c.mpan != wantID {
+			if (kind == electricity || kind == solar) && c.mpan != wantID {
 				continue
 			}
 			if kind == gas && c.mprn != wantID {
@@ -168,6 +182,8 @@ func resolveMeter(candidates []meterCandidate, kind meterKind) (*resolvedMeter, 
 			log.Printf("using electricity meter: MPAN=%s serial=%s deviceID=%s", m.mpan, m.serial, m.deviceID)
 		case gas:
 			log.Printf("using gas meter: MPRN=%s serial=%s deviceID=%s", m.mprn, m.serial, m.deviceID)
+		case solar:
+			log.Printf("using solar export meter: MPAN=%s serial=%s deviceID=%s", m.mpan, m.serial, m.deviceID)
 		}
 		return m, nil
 	}

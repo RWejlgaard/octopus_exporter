@@ -21,9 +21,11 @@ func getLatestConsumption(kind meterKind, id, serial, key string) (*consumptionR
 		path = fmt.Sprintf("/v1/gas-meter-points/%s/meters/%s/consumption/", id, serial)
 	}
 
-	// Consumption data can lag several hours, so use a 24h window and take the latest entry.
+	// Consumption data can lag significantly — meters that report once a day can be
+	// 24–48h behind — so use a wide window and take the latest entry. The interval
+	// timestamp metric tells consumers how stale the latest reading actually is.
 	result, err := doREST(path, url.Values{
-		"period_from": {time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)},
+		"period_from": {time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)},
 		"order_by":    {"period"},
 	}, key)
 	if err != nil {
@@ -32,7 +34,7 @@ func getLatestConsumption(kind meterKind, id, serial, key string) (*consumptionR
 
 	results := toSlice(result["results"])
 	if len(results) == 0 {
-		return nil, errors.New("no consumption data in last 24h")
+		return nil, errors.New("no consumption data in last 7 days")
 	}
 
 	latest, ok := results[len(results)-1].(map[string]any)
