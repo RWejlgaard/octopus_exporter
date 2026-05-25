@@ -28,6 +28,18 @@ Gas metrics are only exposed if a smart gas meter is found on the account.
 | `octopus_gas_unit_rate_pence` | GraphQL | Current unit rate in pence per kWh |
 | `octopus_gas_standing_charge_pence` | GraphQL | Current standing charge in pence per day |
 
+### Solar / export
+
+Solar metrics are only exposed if an electricity export meter point (direction `EXPORT`) is found on the account. Solar export usually shares the physical meter and smart device with the import meter, so live export watts come from the same telemetry call as electricity demand (no extra API request).
+
+| Metric | Source | Description |
+|---|---|---|
+| `octopus_solar_export_watts` | GraphQL | Live electricity export to the grid in watts |
+| `octopus_solar_last_read_timestamp` | GraphQL | Unix timestamp of last solar export reading |
+| `octopus_solar_export_kwh` | REST | Latest half-hourly energy exported to the grid in kWh |
+| `octopus_solar_export_interval_timestamp` | REST | Unix timestamp of the start of the latest export interval |
+| `octopus_solar_export_rate_pence` | GraphQL | Current export (outgoing) unit rate in pence per kWh |
+
 ### Account
 
 | Metric | Source | Description |
@@ -58,6 +70,9 @@ Metrics are refreshed every `POLL_INTERVAL` (default 60 seconds).
 | `OCTOPUS_GAS_MPRN` | No | Filter gas meter by MPRN |
 | `OCTOPUS_GAS_SERIAL` | No | Filter gas meter by serial number |
 | `OCTOPUS_GAS_DEVICE_ID` | No | Use a specific gas smart device ID directly |
+| `OCTOPUS_SOLAR_MPAN` | No | Filter solar export meter by MPAN |
+| `OCTOPUS_SOLAR_SERIAL` | No | Filter solar export meter by serial number |
+| `OCTOPUS_SOLAR_DEVICE_ID` | No | Use a specific solar export smart device ID directly |
 | `PORT` | No | Port to expose metrics on (default: `9359`) |
 | `POLL_INTERVAL` | No | How often to poll Octopus APIs (Go duration, default: `60s`) |
 

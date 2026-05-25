@@ -10,13 +10,14 @@ type telemetryReading struct {
 	ReadAt      string    `json:"readAt"`
 	Consumption jsonFloat `json:"consumption"`
 	Demand      jsonFloat `json:"demand"`
+	Export      jsonFloat `json:"export"`
 }
 
 func getLiveConsumption(token, deviceID string) (*telemetryReading, error) {
 	result, err := doGraphQL(gqlRequest{
 		OperationName: "getSmartMeterTelemetry",
 		Variables:     map[string]any{"meterDeviceId": deviceID},
-		Query:         "query getSmartMeterTelemetry($meterDeviceId: String!, $start: DateTime, $end: DateTime, $grouping: TelemetryGrouping) {\n  smartMeterTelemetry(deviceId: $meterDeviceId, start: $start, end: $end, grouping: $grouping) {\n    readAt\n    consumption\n    demand\n    __typename\n  }\n}\n",
+		Query:         "query getSmartMeterTelemetry($meterDeviceId: String!, $start: DateTime, $end: DateTime, $grouping: TelemetryGrouping) {\n  smartMeterTelemetry(deviceId: $meterDeviceId, start: $start, end: $end, grouping: $grouping) {\n    readAt\n    consumption\n    demand\n    export\n    __typename\n  }\n}\n",
 	}, token)
 	if err != nil {
 		return nil, err
