@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,10 +23,15 @@ var (
 	commit  = "none"
 )
 
+func fatal(msg string, args ...any) {
+	slog.Error(msg, args...)
+	os.Exit(1)
+}
+
 func mustEnv(key string) string {
 	v := os.Getenv(key)
 	if v == "" {
-		log.Fatalf("required environment variable %s is not set", key)
+		fatal("required environment variable not set", "var", key)
 	}
 	return v
 }
@@ -53,51 +58,63 @@ func parseInterval(key string, def time.Duration) time.Duration {
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil {
-		log.Printf("invalid %s=%q, falling back to %s: %v", key, v, def, err)
+		slog.Warn("invalid duration, falling back to default", "key", key, "value", v, "default", def, "err", err)
 		return def
 	}
 	return d
 }
 
 func main() {
+	logLevel := slog.LevelInfo
+	badLevel := os.Getenv("LOG_LEVEL")
+	if badLevel != "" {
+		if err := logLevel.UnmarshalText([]byte(badLevel)); err == nil {
+			badLevel = ""
+		}
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel})))
+	if badLevel != "" {
+		slog.Warn("invalid LOG_LEVEL, falling back to info", "value", badLevel)
+	}
+
 	apiKey = mustEnv("OCTOPUS_API_KEY")
 	port = envOrDefault("PORT", "9359")
 	pollInterval := parseInterval("POLL_INTERVAL", 60*time.Second)
-	log.Printf("octopus_exporter %s (%s), poll interval %s", version, commit, pollInterval)
+	slog.Info("starting octopus_exporter", "version", version, "commit", commit, "poll_interval", pollInterval)
 
 	token, err := getKrakenToken(apiKey)
 	if err != nil {
-		log.Fatalf("failed to get initial token: %v", err)
+		fatal("failed to get initial token", "err", err)
 	}
 
-	log.Println("discovering meters from account...")
+	slog.Info("discovering meters from account")
 	candidates, err := getMeters(token)
 	if err != nil {
-		log.Fatalf("failed to discover meters: %v", err)
+		fatal("failed to discover meters", "err", err)
 	}
 
 	elecMeter, err := resolveMeter(candidates, electricity)
 	if err != nil {
-		log.Fatalf("failed to resolve electricity meter: %v", err)
+		fatal("failed to resolve electricity meter", "err", err)
 	}
 	if elecMeter == nil {
-		log.Fatal("no electricity smart meter found on account")
+		fatal("no electricity smart meter found on account")
 	}
 
 	gasMeter, err := resolveMeter(candidates, gas)
 	if err != nil {
-		log.Fatalf("failed to resolve gas meter: %v", err)
+		fatal("failed to resolve gas meter", "err", err)
 	}
 	if gasMeter == nil {
-		log.Println("no gas smart meter found — gas metrics disabled")
+		slog.Info("no gas smart meter found — gas metrics disabled")
 	}
 
 	solarMeter, err := resolveMeter(candidates, solar)
 	if err != nil {
-		log.Fatalf("failed to resolve solar export meter: %v", err)
+		fatal("failed to resolve solar export meter", "err", err)
 	}
 	if solarMeter == nil {
-		log.Println("no solar export meter found — solar metrics disabled")
+		slog.Info("no solar export meter found — solar metrics disabled")
 	}
 
 	// --- Metrics ---
@@ -190,9 +207,9 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
-		log.Printf("serving metrics on :%s/metrics", port)
+		slog.Info("serving metrics", "addr", ":"+port+"/metrics")
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
+			fatal("HTTP server failed", "err", err)
 		}
 	}()
 
@@ -216,7 +233,7 @@ func main() {
 			newT, e := getKrakenToken(apiKey)
 			if e != nil {
 				tokenMu.Unlock()
-				log.Printf("token refresh failed: %v", e)
+				slog.Error("token refresh failed", "err", e)
 				return err
 			}
 			token = newT
@@ -237,8 +254,8 @@ func main() {
 			failedAny atomic.Bool
 		)
 
-		fail := func(format string, args ...any) {
-			log.Printf(format, args...)
+		fail := func(msg string, args ...any) {
+			slog.Error(msg, args...)
 			pollErrors.Inc()
 			failedAny.Store(true)
 		}
@@ -247,8 +264,15 @@ func main() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if err := fn(); err != nil {
-					fail("%s error: %v", name, err)
+				err := fn()
+				switch {
+				case err == nil:
+				case errors.Is(err, errNoTelemetryData):
+					slog.Warn("no telemetry data", "collector", name)
+				case errors.Is(err, errNoConsumptionData):
+					slog.Info("no consumption data", "collector", name)
+				default:
+					fail(name+" error", "err", err)
 				}
 			}()
 		}
@@ -387,7 +411,7 @@ func main() {
 			if collectedRates.ElectricityIsAgile && collectedRates.ElectricityProductCode != "" && collectedRates.ElectricityTariffCode != "" {
 				agileRate, err := getCurrentAgileRate(collectedRates.ElectricityProductCode, collectedRates.ElectricityTariffCode, apiKey)
 				if err != nil {
-					fail("agile rate error: %v", err)
+					fail("agile rate error", "err", err)
 				} else {
 					unitRate = agileRate
 				}
@@ -415,11 +439,11 @@ func main() {
 	for {
 		select {
 		case <-ctx.Done():
-			log.Println("shutdown signal received, draining HTTP server")
+			slog.Info("shutdown signal received, draining HTTP server")
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if err := srv.Shutdown(shutdownCtx); err != nil {
-				log.Printf("HTTP shutdown error: %v", err)
+				slog.Error("HTTP shutdown error", "err", err)
 			}
 			return
 		case <-ticker.C:

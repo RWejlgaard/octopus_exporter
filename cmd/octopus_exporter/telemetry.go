@@ -6,6 +6,8 @@ import (
 	"fmt"
 )
 
+var errNoTelemetryData = errors.New("no telemetry data returned")
+
 type telemetryReading struct {
 	ReadAt      string    `json:"readAt"`
 	Consumption jsonFloat `json:"consumption"`
@@ -29,7 +31,7 @@ func getLiveConsumption(token, deviceID string) (*telemetryReading, error) {
 	}
 	telemetry := toSlice(data["smartMeterTelemetry"])
 	if len(telemetry) == 0 {
-		return nil, errors.New("no telemetry data returned")
+		return nil, errNoTelemetryData
 	}
 
 	raw, err := json.Marshal(telemetry[0])
