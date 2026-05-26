@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+var errNoConsumptionData = errors.New("no consumption data in last 7 days")
+
 type consumptionReading struct {
 	KWh           float64
 	IntervalStart time.Time
@@ -34,7 +36,7 @@ func getLatestConsumption(kind meterKind, id, serial, key string) (*consumptionR
 
 	results := toSlice(result["results"])
 	if len(results) == 0 {
-		return nil, errors.New("no consumption data in last 7 days")
+		return nil, errNoConsumptionData
 	}
 
 	latest, ok := results[len(results)-1].(map[string]any)
